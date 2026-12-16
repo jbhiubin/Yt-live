@@ -27,13 +27,12 @@ jobs:
             sleep 5
           done
           ffmpeg -version | head -n 1
-          curl --version | head -n 1
 
       - name: Download video from GitHub Release V1.0
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          curl -fL \
+          curl -fL --retry 3 --retry-delay 5 \
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/octet-stream" \
             "https://github.com/jbhiubin/Yt-live/releases/download/V1.0/Rohith.s.Heated.Argument.With.Media.After.Bigg.Boss.10.Elimination.Rohith.Press.Meet.iDream.mp4" \
@@ -44,7 +43,8 @@ jobs:
         env:
           YT_STREAM_KEY: ${{ secrets.YT_STREAM_KEY }}
         run: |
-          ffmpeg -re -stream_loop -1 -fflags +genpts -i stream.mp4 -t 7200 \
-            -c copy \
+          ffmpeg -hide_banner -loglevel warning -stats -stats_period 5 \
+            -re -stream_loop -1 -fflags +genpts -i stream.mp4 -t 7200 \
+            -c copy -avoid_negative_ts make_zero -max_muxing_queue_size 1024 \
             -f flv "rtmp://a.rtmp.youtube.com/live2/${YT_STREAM_KEY}"
             
