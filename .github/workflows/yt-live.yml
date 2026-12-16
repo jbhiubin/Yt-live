@@ -1,4 +1,4 @@
-name: YouTube Live Every 2 Hours (Stream Key Only)
+name: YouTube Live Every 2 Hours
 
 on:
   schedule:
@@ -21,13 +21,14 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y ffmpeg curl
 
-      - name: Download 200 MB video from GitHub Release
+      - name: Download video from GitHub Release V1.0
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          curl -fL -H "Authorization: Bearer $GH_TOKEN" \
+          curl -fL \
+            -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/octet-stream" \
-            "https://api.github.com/repos/${{ github.repository }}/releases/assets/ASSET_ID" \
+            "https://github.com/jbhiubin/Yt-live/releases/download/V1.0/Rohith.s.Heated.Argument.With.Media.After.Bigg.Boss.10.Elimination.Rohith.Press.Meet.iDream.mp4" \
             -o stream.mp4
 
       - name: Stream for 2 hours at 1x speed (no re-encoding)
