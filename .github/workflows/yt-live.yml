@@ -17,9 +17,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install FFmpeg and curl
+      - name: Install FFmpeg
         run: |
-          sudo apt-get update && sudo apt-get install -y ffmpeg curl
+          for attempt in 1 2 3; do
+            sudo apt-get update -o Acquire::Retries=3 && \
+            sudo apt-get install -y --no-install-recommends ffmpeg && \
+            break
+            echo "apt attempt $attempt failed, retrying in 5s..."
+            sleep 5
+          done
+          ffmpeg -version | head -n 1
+          curl --version | head -n 1
 
       - name: Download video from GitHub Release V1.0
         env:
@@ -31,27 +39,12 @@ jobs:
             "https://github.com/jbhiubin/Yt-live/releases/download/V1.0/Rohith.s.Heated.Argument.With.Media.After.Bigg.Boss.10.Elimination.Rohith.Press.Meet.iDream.mp4" \
             -o stream.mp4
           ls -lh stream.mp4
-          ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,r_frame_rate -of default=nw=1 stream.mp4
-          ffprobe -v error -select_streams a:0 -show_entries stream=codec_name,sample_rate,channels -of default=nw=1 stream.mp4
 
-      - name: Stream for 2 hours at 1x speed
+      - name: Stream for 2 hours at 1x speed (no re-encoding)
         env:
           YT_STREAM_KEY: ${{ secrets.YT_STREAM_KEY }}
         run: |
-          VCODEC=$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of default=nw=1:nk=1 stream.mp4)
-          ACODEC=$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of default=nw=1:nk=1 stream.mp4)
-
-          if [ "$VCODEC" = "h264" ] && [ "$ACODEC" = "aac" ]; then
-            echo "Detected H.264 + AAC — streaming with -c copy (no re-encoding)"
-            ffmpeg -re -stream_loop -1 -fflags +genpts -i stream.mp4 -t 7200 \
-              -c copy \
-              -f flv "rtmp://a.rtmp.youtube.com/live2/${YT_STREAM_KEY}"
-          else
-            echo "Detected vcodec=$VCODEC acodec=$ACODEC — normalizing to H.264 + AAC for YouTube player"
-            ffmpeg -re -stream_loop -1 -i stream.mp4 -t 7200 \
-              -c:v libx264 -preset ultrafast -tune zerolatency -pix_fmt yuv420p \
-              -g 60 -keyint_min 60 -sc_threshold 0 \
-              -c:a aac -b:a 128k -ar 44100 \
-              -f flv "rtmp://a.rtmp.youtube.com/live2/${YT_STREAM_KEY}"
-          fi
-          
+          ffmpeg -re -stream_loop -1 -fflags +genpts -i stream.mp4 -t 7200 \
+            -c copy \
+            -f flv "rtmp://a.rtmp.youtube.com/live2/${YT_STREAM_KEY}"
+            
