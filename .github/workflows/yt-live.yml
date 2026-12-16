@@ -1,0 +1,40 @@
+name: YouTube Live Every 2 Hours (Stream Key Only)
+
+on:
+  schedule:
+    - cron: "0 */2 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: yt-livestream
+  cancel-in-progress: false
+
+jobs:
+  stream-live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 130
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install FFmpeg and curl
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg curl
+
+      - name: Download 200 MB video from GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          curl -fL -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/octet-stream" \
+            "https://api.github.com/repos/${{ github.repository }}/releases/assets/ASSET_ID" \
+            -o stream.mp4
+
+      - name: Stream for 2 hours at 1x speed (no re-encoding)
+        env:
+          YT_STREAM_KEY: ${{ secrets.YT_STREAM_KEY }}
+        run: |
+          ffmpeg -re -stream_loop -1 -i stream.mp4 -t 7200 \
+            -c copy \
+            -f flv "rtmp://a.rtmp.youtube.com/live2/${YT_STREAM_KEY}"
+            
