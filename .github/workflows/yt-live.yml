@@ -1,50 +1,48 @@
-name: YouTube Live Every 2 Hours
+name: YouTube Live Stream (No Re-encoding)
 
 on:
-  schedule:
-    - cron: "0 */2 * * *"
   workflow_dispatch:
-
-concurrency:
-  group: yt-livestream
-  cancel-in-progress: false
+    inputs:
+      seedr_url:
+        description: "Direct Seedr stream/download URL"
+        required: true
+        type: string
+      loop_stream:
+        description: "Loop video continuously (-stream_loop -1)"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
 
 jobs:
-  stream-live:
+  stream:
     runs-on: ubuntu-latest
-    timeout-minutes: 130
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
       - name: Install FFmpeg
         run: |
-          for attempt in 1 2 3; do
-            sudo apt-get update -o Acquire::Retries=3 && \
-            sudo apt-get install -y --no-install-recommends ffmpeg && \
-            break
-            echo "apt attempt $attempt failed, retrying in 5s..."
-            sleep 5
-          done
-          ffmpeg -version | head -n 1
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
 
-      - name: Download video from GitHub Release V1.0
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          curl -fL --retry 3 --retry-delay 5 \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H "Accept: application/octet-stream" \
-            "https://github.com/jbhiubin/Yt-live/releases/download/V1.0/Rohith.s.Heated.Argument.With.Media.After.Bigg.Boss.10.Elimination.Rohith.Press.Meet.iDream.mp4" \
-            -o stream.mp4
-          ls -lh stream.mp4
-
-      - name: Stream for 2 hours at 1x speed (no re-encoding)
+      - name: Stream to YouTube without re-encoding
         env:
           YT_STREAM_KEY: ${{ secrets.YT_STREAM_KEY }}
+          SEEDR_URL: ${{ inputs.seedr_url }}
+          LOOP_STREAM: ${{ inputs.loop_stream }}
         run: |
-          ffmpeg -hide_banner -loglevel warning -stats -stats_period 5 \
-            -re -stream_loop -1 -fflags +genpts -i stream.mp4 -t 7200 \
-            -c copy -avoid_negative_ts make_zero -max_muxing_queue_size 1024 \
-            -f flv "rtmp://a.rtmp.youtube.com/live2/${YT_STREAM_KEY}"
+          set -euo pipefail
+          RTMP_URL="rtmp://a.rtmp.youtube.com/live2/${YT_STREAM_KEY}"
+          LOOP_ARGS=()
+          if [ "$LOOP_STREAM" = "true" ]; then
+            LOOP_ARGS=(-stream_loop -1)
+          fi
+
+          ffmpeg -re \
+            -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 \
+            "${LOOP_ARGS[@]}" \
+            -i "$SEEDR_URL" \
+            -c copy \
+            -f flv \
+            "$RTMP_URL"
             
