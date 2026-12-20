@@ -10,7 +10,7 @@ on:
 jobs:
   run:
     runs-on: ubuntu-24.04
-    timeout-minutes: 300
+    timeout-minutes: 300 # 5 hours (GitHub max is 360 mins)
 
     steps:
       - name: Install tools
@@ -29,7 +29,34 @@ jobs:
           fluxbox -display :99 &
           xset -display :99 s off -dpms s noblank || true
 
-          chromium-browser --no-sandbox --disable-dev-shm-usage --window-size=1280,720 "$START_URL" &
+          # Dedicated user profile so Chromium starts cleanly without --no-sandbox
+          PROFILE_DIR="/tmp/chrome-profile"
+          mkdir -p "$PROFILE_DIR"
+
+          chromium-browser \
+            --user-data-dir="$PROFILE_DIR" \
+            --disable-dev-shm-usage \
+            --disable-blink-features=AutomationControlled \
+            --window-size=1280,720 \
+            --window-position=0,0 \
+            "$START_URL" > /tmp/chrome.log 2>&1 &
+          CHROME_PID=$!
+          sleep 4
+
+          # Fallback only if sandbox fails on the runner
+          if ! kill -0 "$CHROME_PID" 2>/dev/null; then
+            echo "Standard launch exited; check /tmp/chrome.log:"
+            cat /tmp/chrome.log || true
+            chromium-browser \
+              --no-sandbox \
+              --user-data-dir="$PROFILE_DIR" \
+              --disable-dev-shm-usage \
+              --disable-blink-features=AutomationControlled \
+              --window-size=1280,720 \
+              --window-position=0,0 \
+              "$START_URL" > /tmp/chrome.log 2>&1 &
+          fi
+
           x11vnc -display :99 -forever -shared -nopw -rfbport 5900 -bg
           websockify --web=/usr/share/novnc/ 6080 localhost:5900 &
 
@@ -39,7 +66,9 @@ jobs:
           sleep 5
 
           LINK=$(grep -o 'https://[-0-9a-z]*\.trycloudflare\.com' tunnel.log | head -n 1)
+          echo "=========================================="
           echo "CONTROL LINK: ${LINK}/vnc.html"
+          echo "=========================================="
 
           ffmpeg -nostdin -f x11grab -draw_mouse 1 -video_size 1280x720 -framerate 25 -i :99.0 \
             -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 \
