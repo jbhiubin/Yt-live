@@ -1,95 +1,48 @@
-name: Remote Browser YouTube Stream (Pro)
+name: Simple Browser Stream
 
 on:
   workflow_dispatch:
     inputs:
-      start_url:
-        description: 'Initial URL'
-        required: false
+      url:
+        description: 'Website to open'
         default: 'https://example.com'
-      resolution:
-        description: 'WxH (e.g. 1280x720 or 1920x1080)'
-        required: false
-        default: '1280x720'
 
 jobs:
-  stream-browser-pro:
+  run:
     runs-on: ubuntu-24.04
-    timeout-minutes: 300 # 5h ceiling under GitHub's 6h job limit
+    timeout-minutes: 300
 
     steps:
-      - name: Install stack
+      - name: Install tools
         run: |
-          sudo apt-get update -y
-          sudo apt-get install -y \
-            xvfb x11vnc novnc websockify fluxbox \
-            pulseaudio ffmpeg curl jq x11-utils
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb x11vnc novnc websockify fluxbox chromium-browser ffmpeg curl
 
-      - name: Install Playwright Chromium (isolated browser binary)
-        run: |
-          npx --yes playwright@latest install --with-deps chromium
-
-      - name: Install Cloudflared
-        run: |
-          curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o cloudflared
-          chmod +x cloudflared && sudo mv cloudflared /usr/local/bin/
-
-      - name: Start Audio, Display, CDP Browser & Watchdog
+      - name: Start browser + control link + YouTube stream
         env:
-          START_URL: ${{ github.event.inputs.start_url }}
-          RES: ${{ github.event.inputs.resolution }}
+          STREAM_KEY: ${{ secrets.YOUTUBE_STREAM_KEY }}
+          START_URL: ${{ github.event.inputs.url }}
         run: |
           export DISPLAY=:99
-          W=${RES%x*}
-          H=${RES#*x}
-
-          # Virtual display (no blanking/DPMS)
-          Xvfb :99 -screen 0 ${W}x${H}x24 -ac +extension GLX +render -noreset &
+          Xvfb :99 -screen 0 1280x720x24 -ac -noreset &
           sleep 2
           fluxbox -display :99 &
           xset -display :99 s off -dpms s noblank || true
 
-          # Virtual PulseAudio sink for browser audio capture
-          pulseaudio -D --exit-idle-time=-1
-          pactl load-module module-null-sink sink_name=yt_sink sink_properties=device.description=YouTubeSink
-          pactl set-default-sink yt_sink
-          export PULSE_SINK=yt_sink
-
-          # Find Playwright's Chromium binary
-          CHROME_BIN=$(find ~/.cache/ms-playwright -name chrome -type f | head -n 1)
-
-          # Browser watchdog with local CDP port
-          (
-            while true; do
-              "$CHROME_BIN" --no-sandbox --disable-dev-shm-usage \
-                --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1 \
-                --autoplay-policy=no-user-gesture-required \
-                --window-size=${W},${H} --window-position=0,0 \
-                "$START_URL" || true
-              sleep 3
-            done
-          ) &
-
-          # Open VNC (no password) + noVNC
+          chromium-browser --no-sandbox --disable-dev-shm-usage --window-size=1280,720 "$START_URL" &
           x11vnc -display :99 -forever -shared -nopw -rfbport 5900 -bg
           websockify --web=/usr/share/novnc/ 6080 localhost:5900 &
 
-          # Tunnel
-          cloudflared tunnel --url http://localhost:6080 > tunnel.log 2>&1 &
+          curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o cloudflared
+          chmod +x cloudflared
+          ./cloudflared tunnel --url http://localhost:6080 > tunnel.log 2>&1 &
           sleep 5
-          grep -o 'https://[-0-9a-z]*\.trycloudflare\.com' tunnel.log | head -n 1 || true
 
-      - name: Stream Video + Browser Audio to YouTube Live
-        env:
-          STREAM_KEY: ${{ secrets.YOUTUBE_STREAM_KEY }}
-          RES: ${{ github.event.inputs.resolution }}
-        run: |
-          W=${RES%x*}
-          H=${RES#*x}
-          ffmpeg -nostdin -thread_queue_size 512 \
-            -f x11grab -draw_mouse 1 -video_size ${W}x${H} -framerate 30 -i :99.0 \
-            -f pulse -thread_queue_size 512 -i yt_sink.monitor \
-            -c:v libx264 -preset veryfast -tune zerolatency -b:v 3500k -maxrate 3500k -bufsize 7000k \
-            -pix_fmt yuv420p -g 60 \
-            -c:a aac -b:a 160k -ar 44100 \
+          LINK=$(grep -o 'https://[-0-9a-z]*\.trycloudflare\.com' tunnel.log | head -n 1)
+          echo "CONTROL LINK: ${LINK}/vnc.html"
+
+          ffmpeg -nostdin -f x11grab -draw_mouse 1 -video_size 1280x720 -framerate 25 -i :99.0 \
+            -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 \
+            -c:v libx264 -preset ultrafast -b:v 2500k -pix_fmt yuv420p -g 50 \
+            -c:a aac -b:a 128k \
             -f flv "rtmp://a.rtmp.youtube.com/live2/${STREAM_KEY}"
