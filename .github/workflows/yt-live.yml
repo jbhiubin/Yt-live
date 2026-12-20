@@ -41,15 +41,19 @@ jobs:
           fi
           echo "Stream key detected successfully."
 
-      - name: Stream looping video to YouTube (5h 45m)
+      - name: Stream looping video to YouTube (YouTube-compliant 720p30)
         env:
           STREAM_KEY: ${{ secrets.YOUTUBE_STREAM_KEY }}
         run: |
           ffmpeg -re -stream_loop -1 -i stream.mp4 \
+            -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 \
             -t 20700 \
-            -c:v libx264 -preset veryfast -b:v 3000k -maxrate 3000k -bufsize 6000k \
-            -pix_fmt yuv420p -g 60 \
-            -c:a aac -b:a 128k -ar 44100 \
+            -map 0:v:0 -map 0:a:0? -map 1:a:0? \
+            -c:v libx264 -profile:v high -level 4.1 -preset veryfast -tune zerolatency \
+            -b:v 2500k -minrate 2500k -maxrate 2500k -bufsize 5000k \
+            -vf "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,format=yuv420p" \
+            -r 30 -g 60 -keyint_min 60 -sc_threshold 0 \
+            -c:a aac -profile:a aac_low -b:a 128k -ar 44100 -ac 2 \
             -f flv "rtmp://a.rtmp.youtube.com/live2/$STREAM_KEY"
 
       - name: Auto-trigger next 24/7 run
