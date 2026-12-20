@@ -1,48 +1,50 @@
-name: YouTube Live Stream (No Re-encoding)
+name: YouTube 24/7 Live Stream
 
 on:
-  workflow_dispatch:
-    inputs:
-      seedr_url:
-        description: "Direct Seedr stream/download URL"
-        required: true
-        type: string
-      loop_stream:
-        description: "Loop video continuously (-stream_loop -1)"
-        required: false
-        default: "false"
-        type: choice
-        options:
-          - "false"
-          - "true"
+  workflow_dispatch: # Click "Run workflow" once to go live immediately
+  schedule:
+    - cron: '0 */6 * * *' # Backup safety trigger every 6 hours (UTC)
+
+concurrency:
+  group: yt-live-stream
+  cancel-in-progress: false # Never kill an active stream if backup cron fires late
+
+permissions:
+  contents: read # Allows downloading your Release asset
+  actions: write # Allows this workflow to re-trigger itself automatically
 
 jobs:
   stream:
     runs-on: ubuntu-latest
+    timeout-minutes: 355 # Safe buffer under GitHub's 6-hour (360 min) limit
     steps:
-      - name: Install FFmpeg
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg
-
-      - name: Stream to YouTube without re-encoding
+      - name: Download video from GitHub Releases
         env:
-          YT_STREAM_KEY: ${{ secrets.YT_STREAM_KEY }}
-          SEEDR_URL: ${{ inputs.seedr_url }}
-          LOOP_STREAM: ${{ inputs.loop_stream }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -euo pipefail
-          RTMP_URL="rtmp://a.rtmp.youtube.com/live2/${YT_STREAM_KEY}"
-          LOOP_ARGS=()
-          if [ "$LOOP_STREAM" = "true" ]; then
-            LOOP_ARGS=(-stream_loop -1)
-          fi
+          gh release download v1.0 \
+            --repo "${{ github.repository }}" \
+            --pattern "stream.mp4" \
+            --output stream.mp4
+          ls -lh stream.mp4
 
-          ffmpeg -re \
-            -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 \
-            "${LOOP_ARGS[@]}" \
-            -i "$SEEDR_URL" \
-            -c copy \
-            -f flv \
-            "$RTMP_URL"
-            
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Stream looping video to YouTube (5h 45m)
+        env:
+          STREAM_KEY: ${{ secrets.YOUTUBE_STREAM_KEY }}
+        run: |
+          ffmpeg -re -stream_loop -1 -i stream.mp4 \
+            -t 20700 \
+            -c:v libx264 -preset veryfast -b:v 3000k -maxrate 3000k -bufsize 6000k \
+            -pix_fmt yuv420p -g 60 \
+            -c:a aac -b:a 128k -ar 44100 \
+            -f flv "rtmp://a.rtmp.youtube.com/live2/$STREAM_KEY"
+
+      - name: Auto-trigger next 24/7 run
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run "yt-stream.yml" --repo "${{ github.repository }}" --ref main
