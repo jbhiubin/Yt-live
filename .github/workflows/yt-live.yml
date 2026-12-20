@@ -19,13 +19,12 @@ jobs:
           sudo apt-get install -y -qq \
             xvfb x11vnc novnc websockify fluxbox ffmpeg curl wget ca-certificates
 
-          # Install official latest Google Chrome (fixes snap/chromium compatibility issues)
           wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
           sudo apt-get install -y -qq ./google-chrome-stable_current_amd64.deb
           rm -f google-chrome-stable_current_amd64.deb
           google-chrome --version
 
-      - name: Start display, controller, auto-restarting Chrome & YouTube stream
+      - name: Start display, controller, Windows-mimic Chrome & YouTube stream
         env:
           STREAM_KEY: ${{ secrets.YOUTUBE_STREAM_KEY }}
           START_URL: ${{ github.event.inputs.url }}
@@ -34,6 +33,49 @@ jobs:
             echo "ERROR: YOUTUBE_STREAM_KEY secret is empty or missing!"
             exit 1
           fi
+
+          # Auto-detect installed Chrome major version for the Windows User-Agent
+          CHROME_MAJOR=$(google-chrome --version | grep -oE '[0-9]+' | head -n 1)
+          WIN_UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_MAJOR}.0.0.0 Safari/537.36"
+          echo "Using Windows User-Agent: $WIN_UA"
+
+          # Create a lightweight local extension so JS checks also see Windows
+          EXT_DIR="/tmp/win-spoof"
+          mkdir -p "$EXT_DIR"
+          cat <<'EOF' > "$EXT_DIR/manifest.json"
+          {
+            "manifest_version": 3,
+            "name": "WinPlatform",
+            "version": "1.0",
+            "content_scripts": [
+              {
+                "matches": ["<all_urls>"],
+                "js": ["spoof.js"],
+                "run_at": "document_start",
+                "world": "MAIN"
+              }
+            ]
+          }
+          EOF
+
+          cat <<EOF > "$EXT_DIR/spoof.js"
+          Object.defineProperty(navigator, 'platform', { get: () => 'Win32' });
+          Object.defineProperty(navigator, 'oscpu', { get: () => 'Windows NT 10.0; Win64; x64' });
+          if (navigator.userAgentData) {
+            const origGetHighEntropy = navigator.userAgentData.getHighEntropyValues.bind(navigator.userAgentData);
+            Object.defineProperty(navigator.userAgentData, 'platform', { get: () => 'Windows' });
+            navigator.userAgentData.getHighEntropyValues = async (hints) => {
+              const vals = await origGetHighEntropy(hints);
+              return Object.assign({}, vals, {
+                platform: 'Windows',
+                platformVersion: '15.0.0',
+                architecture: 'x86',
+                bitness: '64',
+                wow64: false
+              });
+            };
+          }
+          EOF
 
           export DISPLAY=:99
           Xvfb :99 -screen 0 1280x720x24 -ac +extension GLX +render -noreset &
@@ -46,7 +88,6 @@ jobs:
           websockify --web=/usr/share/novnc/ 6080 localhost:5900 &
           sleep 1
 
-          # Start Cloudflare tunnel and print link clearly
           curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o cloudflared
           chmod +x cloudflared
           ./cloudflared tunnel --url http://localhost:6080 > tunnel.log 2>&1 &
@@ -57,7 +98,6 @@ jobs:
           echo "CONTROL LINK: ${LINK}/vnc.html"
           echo "=========================================="
 
-          # Dedicated user profile
           PROFILE_DIR="/tmp/chrome-profile"
           mkdir -p "$PROFILE_DIR"
 
@@ -66,6 +106,8 @@ jobs:
             while true; do
               google-chrome \
                 --user-data-dir="$PROFILE_DIR" \
+                --user-agent="$WIN_UA" \
+                --load-extension="$EXT_DIR" \
                 --disable-dev-shm-usage \
                 --disable-blink-features=AutomationControlled \
                 --no-first-run \
@@ -79,7 +121,6 @@ jobs:
             done
           ) &
 
-          # Wait briefly for Chrome window to appear
           sleep 3
 
           # Stream to YouTube Live with auto-reconnect
