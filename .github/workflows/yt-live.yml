@@ -1,64 +1,95 @@
-name: YouTube 24/7 Live Stream
+name: Remote Browser YouTube Stream (Pro)
 
 on:
-  workflow_dispatch: # Click "Run workflow" once to go live immediately
-  schedule:
-    - cron: '0 */6 * * *' # Backup safety trigger every 6 hours (UTC)
-
-concurrency:
-  group: yt-live-stream
-  cancel-in-progress: false # Never kill an active stream if backup cron fires late
-
-permissions:
-  contents: read # Allows downloading your Release asset
-  actions: write # Allows this workflow to re-trigger itself automatically
+  workflow_dispatch:
+    inputs:
+      start_url:
+        description: 'Initial URL'
+        required: false
+        default: 'https://example.com'
+      resolution:
+        description: 'WxH (e.g. 1280x720 or 1920x1080)'
+        required: false
+        default: '1280x720'
 
 jobs:
-  stream:
-    runs-on: ubuntu-latest
-    timeout-minutes: 355 # Safe buffer under GitHub's 6-hour (360 min) limit
+  stream-browser-pro:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300 # 5h ceiling under GitHub's 6h job limit
+
     steps:
-      - name: Download video from GitHub Releases
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install stack
         run: |
-          gh release download V1.0 \
-            --repo "jbhiubin/Yt-live" \
-            --pattern "Mind-Blowing.Aerial.Views.Of.Earth.s.Most.Beautiful.Places.mp4" \
-            --output stream.mp4
-          ls -lh stream.mp4
+          sudo apt-get update -y
+          sudo apt-get install -y \
+            xvfb x11vnc novnc websockify fluxbox \
+            pulseaudio ffmpeg curl jq x11-utils
 
-      - name: Install FFmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install Playwright Chromium (isolated browser binary)
+        run: |
+          npx --yes playwright@latest install --with-deps chromium
 
-      - name: Verify Stream Key is present
+      - name: Install Cloudflared
+        run: |
+          curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o cloudflared
+          chmod +x cloudflared && sudo mv cloudflared /usr/local/bin/
+
+      - name: Start Audio, Display, CDP Browser & Watchdog
+        env:
+          START_URL: ${{ github.event.inputs.start_url }}
+          RES: ${{ github.event.inputs.resolution }}
+        run: |
+          export DISPLAY=:99
+          W=${RES%x*}
+          H=${RES#*x}
+
+          # Virtual display (no blanking/DPMS)
+          Xvfb :99 -screen 0 ${W}x${H}x24 -ac +extension GLX +render -noreset &
+          sleep 2
+          fluxbox -display :99 &
+          xset -display :99 s off -dpms s noblank || true
+
+          # Virtual PulseAudio sink for browser audio capture
+          pulseaudio -D --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=yt_sink sink_properties=device.description=YouTubeSink
+          pactl set-default-sink yt_sink
+          export PULSE_SINK=yt_sink
+
+          # Find Playwright's Chromium binary
+          CHROME_BIN=$(find ~/.cache/ms-playwright -name chrome -type f | head -n 1)
+
+          # Browser watchdog with local CDP port
+          (
+            while true; do
+              "$CHROME_BIN" --no-sandbox --disable-dev-shm-usage \
+                --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1 \
+                --autoplay-policy=no-user-gesture-required \
+                --window-size=${W},${H} --window-position=0,0 \
+                "$START_URL" || true
+              sleep 3
+            done
+          ) &
+
+          # Open VNC (no password) + noVNC
+          x11vnc -display :99 -forever -shared -nopw -rfbport 5900 -bg
+          websockify --web=/usr/share/novnc/ 6080 localhost:5900 &
+
+          # Tunnel
+          cloudflared tunnel --url http://localhost:6080 > tunnel.log 2>&1 &
+          sleep 5
+          grep -o 'https://[-0-9a-z]*\.trycloudflare\.com' tunnel.log | head -n 1 || true
+
+      - name: Stream Video + Browser Audio to YouTube Live
         env:
           STREAM_KEY: ${{ secrets.YOUTUBE_STREAM_KEY }}
+          RES: ${{ github.event.inputs.resolution }}
         run: |
-          if [ -z "$STREAM_KEY" ]; then
-            echo "ERROR: YOUTUBE_STREAM_KEY secret is missing or empty!"
-            exit 1
-          fi
-          echo "Stream key detected successfully."
-
-      - name: Stream looping video to YouTube (YouTube-compliant 720p30)
-        env:
-          STREAM_KEY: ${{ secrets.YOUTUBE_STREAM_KEY }}
-        run: |
-          ffmpeg -re -stream_loop -1 -i stream.mp4 \
-            -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 \
-            -t 20700 \
-            -map 0:v:0 -map 0:a:0? -map 1:a:0? \
-            -c:v libx264 -profile:v high -level 4.1 -preset veryfast -tune zerolatency \
-            -b:v 2500k -minrate 2500k -maxrate 2500k -bufsize 5000k \
-            -vf "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,format=yuv420p" \
-            -r 30 -g 60 -keyint_min 60 -sc_threshold 0 \
-            -c:a aac -profile:a aac_low -b:a 128k -ar 44100 -ac 2 \
-            -f flv "rtmp://a.rtmp.youtube.com/live2/$STREAM_KEY"
-
-      - name: Auto-trigger next 24/7 run
-        if: success()
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh workflow run "yt-stream.yml" --repo "jbhiubin/Yt-live" --ref main
+          W=${RES%x*}
+          H=${RES#*x}
+          ffmpeg -nostdin -thread_queue_size 512 \
+            -f x11grab -draw_mouse 1 -video_size ${W}x${H} -framerate 30 -i :99.0 \
+            -f pulse -thread_queue_size 512 -i yt_sink.monitor \
+            -c:v libx264 -preset veryfast -tune zerolatency -b:v 3500k -maxrate 3500k -bufsize 7000k \
+            -pix_fmt yuv420p -g 60 \
+            -c:a aac -b:a 160k -ar 44100 \
+            -f flv "rtmp://a.rtmp.youtube.com/live2/${STREAM_KEY}"
